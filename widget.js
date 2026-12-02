@@ -111,7 +111,8 @@
         </form>
         <div class="ais-voicebar" hidden>
           <span class="ais-meter" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
-          <span class="ais-voice-state" role="status">Подключаюсь…</span>
+          <span class="ais-voice-state" role="status">Слушаю — говорите</span>
+          <button class="ais-btn ais-voice-main" type="button">Отправить</button>
           <button class="ais-btn ais-ghost ais-voice-end" type="button">Завершить</button>
         </div>
         <div class="ais-footnote">Отвечает AI · <button class="ais-link ais-footnote-manager" type="button">Связаться с менеджером</button></div>
@@ -410,190 +411,189 @@
 
 
 
-  // ───────── голосовой разговор (Gemini Live) ─────────
-  // Модуль голоса есть только в браузерной сборке (demo.js): window.AISalesVoice
+  // ───────── голосовой разговор ─────────
+  // Голос — только уши и рот. Сказанное уходит в тот же /api/chat, что и текст (channel: "voice"),
+  // то есть под оркестратор: Claude → при сбое демо-агент, инструменты, сверка с сайтом, журнал.
+  // Уши и рот берём, где есть:
+  //   claude.ai — диктовка и голос Claude (платформа; только Chrome и приложение Claude на компьютере);
+  //   обычный браузер — распознавание речи и голос браузера (Chrome, Edge, Safari на iPhone и Mac).
+  const speakable = (m) => String(m || "")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/https?:\/\/\S+/g, "")
+    .replace(/^\s*[-*•]\s+/gm, "").replace(/^\s*#+\s*/gm, "").replace(/[*_`|>#]/g, "")
+    .replace(/\(([А-ЯA-Z]{2,4}\d{2,6})\)/g, "").replace(/×/g, " на ").replace(/₽/g, " руб.")
+    .replace(/\n{2,}/g, "\n").replace(/[ \t]+/g, " ").trim().slice(0, 1800);
+
+  /** Уши и рот платформы claude.ai */
+  function claudeEngine() {
+    let d = null, t = null, h = null;
+    const eng = {
+      name: "claude", ok: false, autoListen: false, // платформа включает микрофон только по нажатию
+      ready: Promise.all([window.claude.use("dictation").catch(() => null), window.claude.use("tts").catch(() => null)]).then(([dd, tt]) => {
+        d = dd; t = tt; eng.ok = !!d;
+        if (!d) return;
+        d.onPartial(({ text }) => h && h.partial(text));
+        d.onFinal(({ text }) => h && h.final(text));
+        d.onState(({ state, reason }) => { if (state === "idle" && h) { const x = h; h = null; if (reason && !/stopped|hidden/.test(reason)) x.error(reason); x.end(); } });
+      }),
+      listen(handlers) { h = handlers; d.start().catch((e) => { const x = h; h = null; if (x) { x.error(e && e.code); x.end(); } }); },
+      stopListening() { if (d) d.stop(); },
+      speak: (text) => (t ? t.speak(text, { language: "ru" }).catch(() => {}) : Promise.resolve()),
+      stopSpeaking() { if (t) t.stop(); },
+      unsupported: "Голосовой разговор на claude.ai работает на компьютере — в Chrome или в приложении Claude. На телефоне нажмите в поле ввода и надиктуйте вопрос микрофоном клавиатуры.",
+    };
+    return eng;
+  }
+
+  /** Уши и рот браузера: Web Speech API */
+  function webEngine() {
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    const synth = window.speechSynthesis;
+    let rec = null, voice = null;
+    // Самый естественный русский голос из имеющихся: улучшенные и нейронные — первыми, женские — выше
+    const pick = () => {
+      const ru = (synth ? synth.getVoices() : []).filter((v) => /^ru/i.test(v.lang));
+      const score = (v) => (/(enhanced|premium|natural|neural|улучш)/i.test(v.name) ? 8 : 0) + (/google/i.test(v.name) ? 5 : 0) +
+        (/(milena|милена|katya|катя|dariya|дарья|irina|ирина|svetlana|светлана|alena|алёна|alyona|ekaterina|екатерина)/i.test(v.name) ? 3 : 0) + (v.localService ? 0 : 1);
+      voice = ru.sort((a, b) => score(b) - score(a))[0] || null;
+    };
+    if (synth) { pick(); synth.addEventListener && synth.addEventListener("voiceschanged", pick); }
+    return {
+      name: "web", ok: !!(SR && synth), autoListen: true, ready: Promise.resolve(),
+      unlock() { // iOS разрешает звук только из нажатия: «пустая» фраза в момент нажатия
+        try { const u = new SpeechSynthesisUtterance(" "); u.volume = 0; synth.speak(u); } catch {}
+      },
+      listen(h) {
+        rec = new SR();
+        rec.lang = "ru-RU"; rec.interimResults = true; rec.continuous = true;
+        rec.onresult = (e) => {
+          let interim = "";
+          for (let i = e.resultIndex; i < e.results.length; i++) {
+            const r = e.results[i];
+            if (r.isFinal) h.final(r[0].transcript); else interim += r[0].transcript;
+          }
+          h.partial(interim);
+        };
+        rec.onerror = (e) => h.error(e.error);
+        rec.onend = () => { rec = null; h.end(); };
+        try { rec.start(); } catch (e) { rec = null; h.error("not-allowed"); h.end(); }
+      },
+      stopListening() { if (rec) rec.stop(); },
+      speak(text) {
+        return new Promise((res) => {
+          const u = new SpeechSynthesisUtterance(text);
+          u.lang = "ru-RU"; if (voice) u.voice = voice; u.rate = 1.03;
+          u.onend = u.onerror = () => res();
+          synth.cancel(); synth.speak(u);
+        });
+      },
+      stopSpeaking() { if (synth) synth.cancel(); },
+      unsupported: "Этот браузер не умеет распознавать речь. Откройте страницу в Chrome, Edge или Safari.",
+    };
+  }
+
   const Talk = (() => {
-    const api = window.AISalesVoice;
     const talkBtn = $(".ais-talk");
     const bar = $(".ais-voicebar");
     const stateEl = $(".ais-voice-state");
-    const bars = [...bar.querySelectorAll(".ais-meter i")];
+    const mainBtn = $(".ais-voice-main");
     const form = $(".ais-input");
-    let session = null, userBubble = null, botBubble = null, userText = "", botText = "";
-    if (window.claude && window.claude.use) return ClaudeVoice(talkBtn);
-    if (!api) return { stop() {} };
-    // Страница claude.ai не пускает соединения на чужие сайты — подсказываем, где голос работает
-    const hint = (m) => (window.claude && /соединиться|сеть/i.test(m) ? m + ". На странице claude.ai внешние подключения закрыты — голосовой разговор работает в версии на GitHub Pages." : m);
+    const eng = window.claude && window.claude.use ? claudeEngine() : webEngine();
+    let on = false, phase = "idle", said = "", live = "", timer = 0, gen = 0, byTap = false;
+    if (eng.name === "web" && !eng.ok) return { stop() {} }; // нет распознавания речи — кнопку не показываем
     talkBtn.hidden = false;
 
-    const STATES = { connecting: "Подключаюсь…", listening: "Слушаю — говорите", speaking: "Ника говорит — можно перебить", thinking: "Смотрю в каталоге…", closed: "" };
-    function setState(st, detail) {
-      stateEl.textContent = detail ? `${STATES[st] || ""} (${detail})` : STATES[st] || "";
-      bar.dataset.state = st;
+    const PHASES = {
+      listening: ["Слушаю — говорите", "Отправить"],
+      thinking: ["Ника думает…", ""],
+      speaking: ["Ника отвечает", "Перебить"],
+      waiting: ["Нажмите «Ответить» и говорите", "Ответить"],
+    };
+    function setPhase(p, text) {
+      phase = p;
+      bar.dataset.state = p;
+      stateEl.textContent = text || PHASES[p][0];
+      mainBtn.textContent = PHASES[p][1];
+      mainBtn.hidden = !PHASES[p][1];
     }
-    function level(v) {
-      bars.forEach((b, i) => { b.style.transform = `scaleY(${Math.max(0.2, Math.min(1, v * (1.4 - Math.abs(i - 2) * 0.25)))})`; });
+    function show(v) {
+      form.hidden = v;
+      bar.hidden = !v;
+      root.classList.toggle("ais-talking", v);
+      if (!v) input.focus();
     }
-    function show(on) {
-      form.hidden = on;
-      bar.hidden = !on;
-      root.classList.toggle("ais-talking", on);
-    }
-    function uiBlock(e) {
-      const add = (el) => { messagesEl.appendChild(el); scrollDown(); };
-      switch (e.type) {
-        case "products": add(productsBlock(e.title, e.items)); break;
-        case "quantity": add(quantityBlock(e.data)); break;
-        case "order": add(orderBlock(e.order)); break;
-        case "contact": add(contactBlock(e.reason)); break;
-        case "callback": { const b = h("div", "ais-block"); b.appendChild(callbackDone(e.request)); add(b); break; }
-        case "cart": renderCart(e.cart); break;
-      }
-    }
+    const arm = () => { clearTimeout(timer); timer = setTimeout(() => eng.stopListening(), 1500); }; // пауза 1,5 с — реплика закончена
 
-    async function begin() {
-      if (session || busy) return;
+    function listen(tap) {
+      const my = ++gen;
+      said = ""; live = ""; byTap = tap;
+      setPhase("listening");
+      eng.listen({
+        partial(t) { if (my !== gen) return; live = t; stateEl.textContent = `«${(said + " " + t).trim()}»`; if (t) arm(); },
+        final(t) { if (my !== gen) return; said = (said + " " + t).trim(); live = ""; stateEl.textContent = `«${said}»`; arm(); },
+        error(code) {
+          if (my !== gen || !code || /no-speech|aborted|stopped/.test(code)) return;
+          if (/not-allowed|service-not-allowed|not_granted/.test(code) && byTap) { stop(); showCartNotice("Нет доступа к микрофону — разрешите его для этой страницы в настройках браузера."); }
+          else if (/dismissed/.test(code)) { stop(); }
+          else if (/unavailable/.test(code)) { stop(); showCartNotice(eng.unsupported); }
+        },
+        end() {
+          if (my !== gen || !on) return;
+          clearTimeout(timer);
+          const text = (said + " " + live).trim();
+          said = live = "";
+          if (text) answer(text); else setPhase("waiting");
+        },
+      });
+    }
+    async function answer(text) {
+      const my = ++gen;
+      setPhase("thinking");
+      const reply = await send(text, "voice");
+      if (!on || my !== gen) return;
+      if (reply.trim()) {
+        setPhase("speaking");
+        await eng.speak(speakable(reply));
+      }
+      if (!on || my !== gen) return;
+      if (eng.autoListen) listen(false); else setPhase("waiting");
+    }
+    function begin() {
+      if (on || busy) return;
+      if (!eng.ok) return showCartNotice(eng.ready && eng.name === "claude" && !eng.ok ? eng.unsupported : eng.unsupported);
+      on = true;
       setChips([]);
       show(true);
-      setState("connecting");
-      const s = api.create(SID, {
-        onState: (st, detail) => { if (st !== "closed") setState(st, detail); if (st !== "listening") level(0); },
-        onLevel: level,
-        onUserText(d) {
-          userText += d;
-          if (!userBubble) userBubble = addBubble("user", "");
-          userBubble.textContent = userText.trim();
-          scrollDown();
-        },
-        onBotText(d) {
-          botText += d;
-          if (!botBubble) botBubble = addBubble("bot", "");
-          botBubble.innerHTML = md(botText.trim());
-          scrollDown();
-        },
-        onTurnEnd() { userBubble = botBubble = null; userText = botText = ""; },
-        onUi: uiBlock,
-        onError(m) { session = null; show(false); showCartNotice(hint(m)); if (/ключ/i.test(m)) keyForm(); },
-      });
-      session = s;
-      try {
-        await s.start();
-      } catch (err) {
-        session = null;
-        show(false);
-        const m = err && err.message ? err.message : String(err);
-        showCartNotice(hint(m));
-        if (/ключ/i.test(m)) keyForm();
-      }
+      if (eng.unlock) eng.unlock();
+      listen(true); // из нажатия — браузер разрешит микрофон
     }
     function stop() {
-      const s = session;
-      session = null;
-      userBubble = botBubble = null; userText = botText = "";
-      if (s) s.stop();
+      if (!on) return;
+      on = false; gen++;
+      clearTimeout(timer);
+      eng.stopListening();
+      eng.stopSpeaking();
       show(false);
+      setPhase("listening");
+      bar.dataset.state = "";
     }
-
-    /** Форма ключа Gemini: ключ остаётся только в этом браузере */
-    function keyForm() {
-      if (messagesEl.querySelector(".ais-keyform")) return;
-      const block = h("div", "ais-block", `
-        <form class="ais-ledger ais-keyform">
-          <div class="ais-ledger-title">Голосовой разговор</div>
-          <div class="ais-ledger-sub">Голос работает на бесплатной модели Google Gemini. Нужен ключ — он сохранится только в этом браузере.</div>
-          <ol class="ais-key-steps">
-            <li>Откройте <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> (из России — через VPN)</li>
-            <li>Нажмите «Create API key» и скопируйте ключ</li>
-          </ol>
-          <input class="ais-key-input" type="password" autocomplete="off" spellcheck="false" placeholder="Вставьте ключ Gemini" aria-label="Ключ Gemini API">
-          <div class="ais-cb-error" role="alert" hidden></div>
-          <button class="ais-btn ais-wide" type="submit">Сохранить и начать разговор</button>
-        </form>`);
-      const f = block.querySelector("form");
-      f.onsubmit = (ev) => {
-        ev.preventDefault();
-        const k = f.querySelector("input").value.trim();
-        const err = f.querySelector(".ais-cb-error");
-        if (k.length < 20) { err.textContent = "Похоже, ключ скопирован не целиком"; err.hidden = false; return; }
-        api.setKey(k);
-        block.remove();
-        begin(); // нажатие кнопки — браузер разрешит микрофон и звук
-      };
-      messagesEl.appendChild(block);
-      scrollDown();
-      f.querySelector("input").focus();
-    }
-
-    talkBtn.onclick = () => (api.hasKey() ? begin() : keyForm());
+    mainBtn.onclick = () => {
+      if (phase === "listening") eng.stopListening(); // отправить сказанное сразу
+      else if (phase === "speaking") { eng.stopSpeaking(); listen(true); } // перебить
+      else if (phase === "waiting") listen(true);
+    };
     $(".ais-voice-end").onclick = stop;
-    return { stop, forgetKey() { stop(); api.clearKey(); } };
+    talkBtn.onclick = () => {
+      if (eng.name === "claude" && !eng.ok) {
+        // ответ платформы мог ещё не прийти
+        return eng.ready.then(() => (eng.ok ? showCartNotice("Голос готов — нажмите кнопку ещё раз.") : showCartNotice(eng.unsupported)));
+      }
+      begin();
+    };
+    return { stop };
   })();
 
-  // ───────── голос внутри claude.ai: диктовка платформы → Ника (Claude) → голос Claude ─────────
-  // Микрофон держит сама платформа (capability "dictation"), ответ читает её голос ("tts").
-  // В мобильных приложениях Claude, Safari и Firefox платформа их не даёт — тогда подсказываем, что делать.
-  function ClaudeVoice(btn) {
-    let d = null, t = null, ready = false, said = "", timer = 0, speaking = false, ph = "";
-    btn.hidden = false;
-    btn.setAttribute("aria-label", "Говорить голосом");
-    Promise.all([window.claude.use("dictation").catch(() => null), window.claude.use("tts").catch(() => null)]).then(([dd, tt]) => {
-      d = dd; t = tt; ready = true;
-      if (!d) return;
-      d.onPartial(({ text }) => { if (text) { input.value = (said + " " + text).trim(); autosize(); arm(); } });
-      d.onFinal(({ text }) => { said = (said + text).trim(); input.value = said; autosize(); arm(); });
-      d.onState(({ state, reason }) => {
-        root.classList.toggle("ais-dictating", state !== "idle");
-        if (state !== "idle" && !ph) ph = input.placeholder;
-        input.placeholder = state === "idle" ? ph || input.placeholder : "Слушаю — говорите…";
-        if (state === "idle") ph = "";
-        if (state !== "idle") return;
-        clearTimeout(timer);
-        const text = said; said = "";
-        if (text && (reason === "stopped" || reason === "viewer_stopped")) answer(text);
-        else if (reason && !/stopped|hidden/.test(reason)) showCartNotice(DICT_ERR[reason] || DICT_ERR.upstream_error);
-      });
-      if (t) t.onState(({ state }) => { speaking = state !== "idle"; root.classList.toggle("ais-speaking", speaking); });
-    });
-    const DICT_ERR = {
-      not_granted: "Микрофон для этой страницы выключен — включите его в меню страницы «Разрешения».",
-      dismissed: "Чтобы говорить голосом, разрешите странице доступ к диктовке.",
-      unavailable: "Диктовка недоступна для этого аккаунта или языка.",
-      rate_limited: "Микрофон сейчас занят — попробуйте через несколько секунд.",
-      upstream_error: "Не получилось распознать речь — попробуйте ещё раз.",
-    };
-    // замолчал на 1,6 с — отправляем сказанное
-    const arm = () => { clearTimeout(timer); timer = setTimeout(() => d && d.stop(), 1600); };
-    const plain = (m) => m.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/[*_`#>|]/g, "").replace(/\s+\n/g, "\n").trim().slice(0, 2000);
-    async function answer(text) {
-      input.value = ""; autosize();
-      const reply = await send(text);
-      if (t && reply.trim()) {
-        t.speak(plain(reply), { language: "ru" }).catch((e) => {
-          if (e && e.code === "not_granted") t = null;
-        });
-      }
-    }
-    function noVoice() {
-      showCartNotice(
-        "В приложении Claude на телефоне, в Safari и Firefox страница не получает микрофон — так устроена платформа. " +
-        "Говорить можно через диктовку клавиатуры: нажмите в поле ввода и значок микрофона на клавиатуре iPhone, затем отправьте. " +
-        "Полный голосовой разговор (Ника отвечает голосом) работает в claude.ai на компьютере — в Chrome или в приложении Claude."
-      );
-    }
-    btn.onclick = () => {
-      if (!ready) return showCartNotice("Голос ещё подключается — нажмите через пару секунд.");
-      if (!d) return noVoice();
-      if (d.active()) { d.stop(); return; } // нажали ещё раз — отправить сразу
-      if (busy) return;
-      if (speaking && t) t.stop(); // перебить Нику
-      said = input.value.trim();
-      d.start().catch((e) => { if (e && e.code === "no_gesture") showCartNotice("Нажмите кнопку ещё раз."); });
-    };
-    return { stop() { if (d && d.active()) { said = ""; d.stop(); } if (t) t.stop(); } };
-  }
-
   // ───────── отправка и поток ответа ─────────
-  async function send(text) {
+  async function send(text, channel = "text") {
     text = (text || "").trim();
     if (!text || busy) return "";
     let reply = "";
@@ -642,7 +642,7 @@
       const res = await fetch(API + "/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sessionId: SID, message: text }),
+        body: JSON.stringify({ sessionId: SID, message: text, channel }),
       });
       if (!res.ok || !res.body) {
         const err = await res.json().catch(() => ({}));
@@ -668,7 +668,7 @@
       status.remove();
       busy = false;
       sendBtn.disabled = false;
-      if (!root.classList.contains("ais-dictating")) input.focus();
+      if (!root.classList.contains("ais-talking")) input.focus();
     }
     return reply;
   }

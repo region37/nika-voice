@@ -200,13 +200,16 @@ a.ais-card-name:hover { text-decoration: underline; }
 .ais-voicebar .ais-voice-end { flex: none; }
 .ais-meter { display: inline-flex; align-items: center; gap: 3px; height: 24px; width: 40px; justify-content: center; flex: none; }
 .ais-meter i { display: block; width: 4px; height: 20px; border-radius: 2px; background: var(--ais-muted); transform: scaleY(.2); transition: transform .08s linear, background-color .2s var(--ais-ease); }
-.ais-voicebar[data-state="listening"] .ais-meter i { background: var(--ais-accent); }
-.ais-voicebar[data-state="speaking"] .ais-meter i { background: var(--ais-ok); transform: scaleY(.6); }
-.ais-key-steps { margin: 4px 0 12px; padding-left: 20px; font-size: 13px; line-height: 20px; color: var(--ais-text-2); }
-.ais-key-steps a { color: var(--ais-accent); }
-.ais-key-input { width: 100%; height: 40px; border: 1px solid var(--ais-line-strong); border-radius: 8px; padding: 0 12px; background: var(--ais-bg); color: var(--ais-text); font-family: var(--ais-mono); font-size: 13px; margin-bottom: 8px; outline: none; }
-.ais-key-input:focus { border-color: var(--ais-accent); }
-@media (prefers-reduced-motion: reduce) { .ais-meter i { transition: none; } }
+.ais-voicebar .ais-voice-main { flex: none; }
+.ais-voicebar .ais-voice-main[hidden] { display: none; }
+/* индикатор: слушаю — бегущая волна акцентным цветом, говорит — ровнее и зелёным, думает — точки по очереди */
+.ais-voicebar[data-state="listening"] .ais-meter i { background: var(--ais-accent); animation: ais-wave 1s ease-in-out infinite; }
+.ais-voicebar[data-state="speaking"] .ais-meter i { background: var(--ais-ok); animation: ais-wave 1.4s ease-in-out infinite; }
+.ais-voicebar[data-state="thinking"] .ais-meter i { animation: ais-wave 1.6s ease-in-out infinite; }
+.ais-meter i:nth-child(2) { animation-delay: .12s !important; } .ais-meter i:nth-child(3) { animation-delay: .24s !important; }
+.ais-meter i:nth-child(4) { animation-delay: .36s !important; } .ais-meter i:nth-child(5) { animation-delay: .48s !important; }
+@keyframes ais-wave { 0%, 100% { transform: scaleY(.25); } 50% { transform: scaleY(1); } }
+@media (prefers-reduced-motion: reduce) { .ais-meter i { animation: none !important; transform: scaleY(.6); } }
 .ais-footnote { text-align: center; font-size: 12px; line-height: 16px; color: var(--ais-muted); padding: 0 12px 8px; background: var(--ais-bg); }
 .ais-footnote .ais-link { font-size: 12px; color: var(--ais-text-2); display: inline; }
 
@@ -313,7 +316,7 @@ a.ais-card-name:hover { text-decoration: underline; }
 }
 /* Сенсорные экраны: поля не мельче 16 px (иначе iPhone увеличивает страницу), крупнее зоны нажатия */
 @media (pointer: coarse) {
-  .ais-input textarea, .ais-qty-input, .ais-qty input, .ais-key-input,
+  .ais-input textarea, .ais-qty-input, .ais-qty input,
   .ais-cb-form input:not([type=checkbox]), .ais-cb-form select, .ais-cb-form textarea { font-size: 16px; }
   .ais-qty button { width: 32px; height: 32px; }
   .ais-qty input { height: 32px; }
@@ -323,5 +326,3 @@ a.ais-card-name:hover { text-decoration: underline; }
   .ais-root *, .ais-root *::before, .ais-root *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
 .ais-notice a { color: var(--ais-accent, inherit); text-decoration: underline; word-break: break-all; }
-/* голос внутри claude.ai: кнопка горит, пока платформа слушает или Ника говорит */
-.ais-root.ais-dictating .ais-talk, .ais-root.ais-speaking .ais-talk { background: var(--ais-accent); border-color: var(--ais-accent); color: #fff; }
