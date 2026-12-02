@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>body{margin:0}</style>
+</head>
+<body>
+<title>Подбор упаковки AI</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+  /* Layout: одна колонка для телефона — что это, что попробовать, виджет внизу справа */
+  :root {
+    --bg: #f5f6f7;
+    --surface: #ffffff;
+    --fg: #262728;
+    --muted: #66717d;
+    --line: #d4dfeb;
+    --accent: #0074af;
+    --accent-soft: #e5ebf2;
+    --font: "Open Sans", -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) { --bg: #121417; --surface: #1b1f24; --fg: #e8edf2; --muted: #93a0ad; --line: #2d343c; --accent: #4fb0e3; --accent-soft: #1d2c38; color-scheme: dark; }
+  }
+  :root[data-theme="dark"] { --bg: #121417; --surface: #1b1f24; --fg: #e8edf2; --muted: #93a0ad; --line: #2d343c; --accent: #4fb0e3; --accent-soft: #1d2c38; color-scheme: dark; }
+  body { background: var(--bg); color: var(--fg); font-family: var(--font); font-size: 15px; line-height: 1.5; }
+  .wrap { max-width: 640px; margin: 0 auto; padding-block: 28px 120px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); display: grid; gap: 22px; }
+  .eyebrow { font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--accent); font-weight: 700; }
+  h1 { margin: 6px 0 8px; font-size: clamp(24px, 6vw, 32px); line-height: 1.15; text-wrap: balance; }
+  p { margin: 0; color: var(--muted); }
+  .open { border: 0; border-radius: 6px; padding: 13px 18px; background: var(--accent); color: #fff; font: 700 15px var(--font); cursor: pointer; justify-self: start; }
+  .open:focus-visible, .try button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  h2 { margin: 0 0 10px; font-size: 16px; }
+  .try { display: grid; gap: 8px; }
+  .try button { text-align: left; display: grid; gap: 2px; padding: 12px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--fg); font: 14px var(--font); cursor: pointer; }
+  .try button small { color: var(--muted); font-size: 12.5px; }
+  .note { font-size: 13px; padding: 12px 14px; border-radius: 8px; background: var(--accent-soft); color: var(--fg); }
+  .note p { color: inherit; }
+</style>
+
+<main class="wrap">
+  <header>
+    <div class="eyebrow">Прототип</div>
+    <h1>AI-консультант по упаковке для severupack.ru</h1>
+    <p>Подбирает коробку, пакет или контейнер по размерам и объёму, считает, сколько упаковок и коробок брать, предлагает аналоги и крышки к контейнерам. Каталог — 3 943 позиции с сайта.</p>
+  </header>
+
+  <button class="open" type="button" id="open-chat">Открыть чат</button>
+
+  <section>
+    <h2>Что попробовать</h2>
+    <div class="try">
+      <button type="button" data-ask="Контейнеры для доставки еды">Контейнеры для доставки еды<small>затем «500 мл, горячее» и «около 3500 в месяц»</small></button>
+      <button type="button" data-ask="Пакет для Wildberries, товар 300×200×50">Пакет для Wildberries, товар 300×200×50<small>курьерские пакеты с запасом на толщину и клапан</small></button>
+      <button type="button" data-ask="Коробка под товар 380×280×250 мм">Коробка под товар 380×280×250 мм<small>гофрокороба с запасом на уплотнитель</small></button>
+      <button type="button" data-ask="Стаканы 250 мл">Стаканы 250 мл<small>и крышка подходящего диаметра</small></button>
+      <button type="button" data-ask="Аналоги КОН300">Аналоги КОН300<small>близкие по размеру и материалу</small></button>
+      <button type="button" data-ask="Открываю кофейню навынос, примерно 150 напитков в день. Что нужно из упаковки на месяц?">Открываю кофейню, 150 напитков в день<small>свободный вопрос — только с Claude</small></button>
+    </div>
+  </section>
+
+  <div class="note">
+    <p><b>Отвечает Claude через ваш аккаунт claude.ai</b> — при первом сообщении страница спросит разрешение. Можно писать своими словами: «открываю шаурмичную, что нужно?», «есть что-то дешевле?», «оформите на самовывоз». Ответ с подбором занимает до минуты. Заявки в прототипе менеджеру не уходят.</p>
+    <p style="margin-top:8px">Если Claude недоступен (страница открыта не на claude.ai или доступ не разрешён), отвечают простые правила — тогда понимаются только запросы вроде примеров выше.</p>
+  </div>
+</main>
+
+<script type="module" src="demo.js"></script>
+<script>
+  document.getElementById("open-chat").addEventListener("click", () => window.AISales && window.AISales.open());
+  document.querySelectorAll("[data-ask]").forEach((b) => b.addEventListener("click", () => window.AISales && window.AISales.ask(b.dataset.ask)));
+</script>
+
+</body>
+</html>

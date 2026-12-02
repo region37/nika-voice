@@ -1,0 +1,744 @@
+/**
+ * AI Sales — встраиваемый чат-виджет «Северного центра упаковки».
+ * Подключение на любой странице сайта:
+ *   <script src="https://ai.severupack.ru/widget.js" data-api="https://ai.severupack.ru" defer></script>
+ */
+(function () {
+  "use strict";
+
+  const script = document.currentScript;
+  const API = (script && script.dataset.api) || "";
+  const STORAGE_KEY = "ais-session-id";
+
+  // ───────── утилиты ─────────
+  const nf = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
+  const rub = (n) => (n === null || n === undefined ? "по запросу" : nf.format(n) + " ₽");
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  const h = (tag, cls, html) => {
+    const el = document.createElement(tag);
+    if (cls) el.className = cls;
+    if (html !== undefined) el.innerHTML = html;
+    return el;
+  };
+  // Линейные значки одного набора (lucide), 16–18 px, штрих 1.5
+  const ICONS = {
+    package: '<path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z"/><path d="M12 22V12"/><path d="m3.3 7 7.7 4.7a2 2 0 0 0 2 0L20.7 7"/>',
+    phone: '<path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/>',
+    cart: '<circle cx="8" cy="21" r="1"/><circle cx="19" cy="21" r="1"/><path d="M2.05 2.05h2l2.66 12.42a2 2 0 0 0 2 1.58h9.78a2 2 0 0 0 1.95-1.57l1.65-7.43H5.12"/>',
+    x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+    send: '<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>',
+    check: '<path d="M20 6 9 17l-5-5"/>',
+    info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
+    back: '<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>',
+    chat: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+    copy: '<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+    minus: '<path d="M5 12h14"/>',
+    plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+    arrow: '<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>',
+    talk: '<path d="M2 10v3"/><path d="M6 6v11"/><path d="M10 3v18"/><path d="M14 8v7"/><path d="M18 5v13"/><path d="M22 10v3"/>',
+    volume: '<path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><path d="M16 9a5 5 0 0 1 0 6"/><path d="M19.364 18.364a9 9 0 0 0 0-12.728"/>',
+    mute: '<path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><path d="m22 9-6 6"/><path d="m16 9 6 6"/>',
+  };
+  const icon = (name, cls = "") => `<svg class="ais-ico ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
+  const thumb = (src, alt) => (src && !window.AIS_NO_IMAGES ? `<img src="${esc(src)}" alt="${esc(alt)}" loading="lazy">` : icon("package"));
+  // Числа в подписях от сервера («3 кор. × 1000 шт») — в одном формате с остальными («1 000»)
+  const fmtNums = (t) => String(t).replace(/\d{4,}/g, (n) => nf.format(+n));
+  const sku = (a) => `<span class="ais-sku">${esc(a)}</span>`;
+  const safeUrl = (u) => (/^https?:\/\//.test(u || "") ? u : "#");
+
+  function sessionId() {
+    let id = null;
+    try { id = localStorage.getItem(STORAGE_KEY); } catch (_) {}
+    if (!id) {
+      id = (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2) + Date.now()).replace(/[^\w-]/g, "");
+      try { localStorage.setItem(STORAGE_KEY, id); } catch (_) {}
+    }
+    return id;
+  }
+  const SID = sessionId();
+
+  /** Мини-markdown: **жирный**, списки, абзацы. Сначала экранируем — HTML от модели не исполняется. */
+  function md(text) {
+    const lines = esc(text.trim()).split("\n");
+    let out = "", list = null;
+    const inline = (s) => s.replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<i>$2</i>");
+    const close = () => { if (list) { out += `</${list}>`; list = null; } };
+    for (const raw of lines) {
+      const line = raw.trim();
+      const ul = line.match(/^[-•*]\s+(.*)/), ol = line.match(/^\d+[.)]\s+(.*)/);
+      if (ul || ol) {
+        const kind = ul ? "ul" : "ol";
+        if (list !== kind) { close(); out += `<${kind}>`; list = kind; }
+        out += `<li>${inline((ul || ol)[1])}</li>`;
+      } else if (!line) close();
+      else { close(); out += `<p>${inline(line)}</p>`; }
+    }
+    close();
+    return out;
+  }
+
+  // ───────── разметка ─────────
+  // Виджет живёт в Shadow DOM: стили сайта не ломают виджет, а стили виджета — сайт
+  const host = document.createElement("div");
+  host.id = "ais-widget";
+  document.body.appendChild(host);
+  const shadow = host.attachShadow({ mode: "open" });
+  const css = document.createElement("link");
+  css.rel = "stylesheet";
+  css.href = script ? new URL("widget.css", script.src).href : "widget.css";
+  shadow.appendChild(css);
+
+  const root = h("div", "ais-root");
+  root.innerHTML = `
+    <button class="ais-launcher" type="button" aria-label="Открыть чат с консультантом">
+      ${icon("chat")} Подобрать упаковку
+    </button>
+    <section class="ais-panel" role="dialog" aria-label="AI-консультант Северного центра упаковки">
+      <div class="ais-header">
+        <div class="ais-avatar">${icon("package")}</div>
+        <div class="ais-title"><b class="ais-name">Ника</b><span>Консультант по упаковке</span></div>
+        <button class="ais-icon-btn ais-manager-btn" type="button" aria-label="Связаться с менеджером" title="Связаться с менеджером">${icon("phone")}</button>
+        <button class="ais-icon-btn ais-cart-btn" type="button" aria-label="Корзина" title="Корзина">${icon("cart")}<span class="ais-badge" hidden>0</span></button>
+        <button class="ais-icon-btn ais-close" type="button" aria-label="Свернуть" title="Свернуть">${icon("x")}</button>
+      </div>
+      <div class="ais-body">
+        <div class="ais-messages" aria-live="polite"></div>
+        <div class="ais-chips"></div>
+        <form class="ais-input">
+          <textarea rows="1" placeholder="Что упаковываете? Размеры, объём, количество…" aria-label="Сообщение"></textarea>
+          <button class="ais-talk" type="button" aria-label="Поговорить голосом" title="Поговорить голосом" hidden>${icon("talk")}</button>
+          <button class="ais-send" type="submit" aria-label="Отправить">${icon("send")}</button>
+        </form>
+        <div class="ais-voicebar" hidden>
+          <span class="ais-meter" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+          <span class="ais-voice-state" role="status">Подключаюсь…</span>
+          <button class="ais-btn ais-ghost ais-voice-end" type="button">Завершить</button>
+        </div>
+        <div class="ais-footnote">Отвечает AI · <button class="ais-link ais-footnote-manager" type="button">Связаться с менеджером</button></div>
+        <aside class="ais-cart" aria-label="Корзина">
+          <div class="ais-cart-head"><span>Корзина</span><button class="ais-link ais-cart-close" type="button">${icon("back", "sm")} К чату</button></div>
+          <div class="ais-cart-list"></div>
+          <div class="ais-cart-foot"></div>
+        </aside>
+      </div>
+    </section>`;
+  shadow.appendChild(root);
+  // Фото не загрузилось (нет на сайте, нет сети) — показываем значок вместо «битой» картинки
+  root.addEventListener("error", (e) => {
+    if (e.target && e.target.tagName === "IMG") e.target.outerHTML = icon("package");
+  }, true);
+
+  const $ = (sel) => root.querySelector(sel);
+  const messagesEl = $(".ais-messages");
+  const chipsEl = $(".ais-chips");
+  const form = $(".ais-input");
+  const input = form.querySelector("textarea");
+  const sendBtn = $(".ais-send");
+  const badge = $(".ais-badge");
+  const cartPanel = $(".ais-cart");
+
+  let busy = false;
+  let started = false;
+  let cart = { lines: [], positions: 0, itemsTotal: 0, minOrderForDelivery: 5000, leftToDeliveryMin: 5000 };
+  let config = {};
+  const DEFAULT_CONTACTS = { phones: [{ number: "+7 (800) 600-28-29" }, { number: "+7 (499) 284-33-05" }], email: "info@severupack.ru", hours: "Пн–пт 9:00–18:00, сб 9:00–15:00" };
+
+  const scrollDown = () => { messagesEl.scrollTop = messagesEl.scrollHeight; };
+
+  function addBubble(role, html) {
+    const row = h("div", "ais-msg ais-" + role);
+    const bubble = h("div", "ais-bubble", html);
+    row.appendChild(bubble);
+    messagesEl.appendChild(row);
+    scrollDown();
+    return bubble;
+  }
+
+  function setChips(list) {
+    chipsEl.innerHTML = "";
+    for (const text of list) {
+      const b = h("button", "ais-chip");
+      b.type = "button";
+      b.textContent = text;
+      b.onclick = () => send(text);
+      chipsEl.appendChild(b);
+    }
+  }
+
+  // ───────── корзина ─────────
+  function renderCart(next) {
+    if (next) cart = next;
+    badge.hidden = cart.positions === 0;
+    badge.textContent = cart.positions;
+
+    const list = $(".ais-cart-list");
+    const foot = $(".ais-cart-foot");
+    if (!cart.lines.length) {
+      list.innerHTML = `<div class="ais-cart-empty">Корзина пуста<br>Расскажите, что упаковываете, — подберу</div>`;
+      foot.innerHTML = "";
+      return;
+    }
+    list.innerHTML = "";
+    for (const l of cart.lines) {
+      const row = h("div", "ais-cart-line", `
+        <div class="ais-card-img">${thumb(l.image, l.name)}</div>
+        <div><div class="ais-card-name">${esc(l.name)}</div><div class="ais-cart-meta">${sku(l.sku)}<span>${rub(l.price)}${l.price === null ? "" : "/" + esc(l.unit)}</span></div>
+          <div class="ais-qty"><button type="button" data-d="-1" aria-label="Меньше">${icon("minus", "sm")}</button><input type="text" inputmode="numeric" value="${l.qty}" aria-label="Количество"><button type="button" data-d="1" aria-label="Больше">${icon("plus", "sm")}</button><span class="ais-unit">${esc(l.unit)}${l.step > 1 ? ", кратно " + nf.format(l.step) : ""}</span></div></div>
+        <div class="ais-cart-sum">${l.sum === null ? "—" : rub(l.sum)}</div>`);
+      const step = l.step || 1;
+      row.querySelectorAll("[data-d]").forEach((b) => (b.onclick = () => {
+        const next = l.qty + Number(b.dataset.d) * step;
+        changeQty(l.sku, next < (l.minQty || 1) ? 0 : next); // ниже минимальной партии — удаляем позицию
+      }));
+      const qi = row.querySelector("input");
+      qi.onchange = () => changeQty(l.sku, parseInt(qi.value, 10) || 0);
+      list.appendChild(row);
+    }
+    const pct = Math.min(100, Math.round((cart.itemsTotal / cart.minOrderForDelivery) * 100));
+    foot.innerHTML = `
+      <div class="ais-cart-hint">${cart.leftToDeliveryMin > 0 ? `До доставки по Москве и МО не хватает <b>${rub(cart.leftToDeliveryMin)}</b> (от ${rub(cart.minOrderForDelivery)}). Самовывоз — от любой суммы` : "Сумма достаточна для доставки по Москве и МО"}</div>
+      <div class="ais-progress"><i style="width:${pct}%"></i></div>
+      <div class="ais-cart-total"><span>Итого${cart.hasPriceOnRequest ? " *" : ""}</span><span>${rub(cart.itemsTotal)}</span></div>
+      ${cart.hasPriceOnRequest ? `<div class="ais-cart-hint" style="margin:-8px 0 12px">* без позиций с ценой по запросу</div>` : ""}
+      <button class="ais-btn ais-wide" type="button">Оформить заявку</button>`;
+    foot.querySelector(".ais-btn").onclick = () => { cartPanel.classList.remove("ais-show"); send("Хочу оформить заявку"); };
+  }
+
+  async function cartRequest(sku, qty, mode) {
+    const r = await fetch(API + "/api/cart", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ sessionId: SID, sku, qty, mode }),
+    });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.error || "Ошибка корзины");
+    renderCart(data);
+    if (data.notice) showCartNotice(data.notice);
+    return data;
+  }
+
+  /** Короткое сообщение в ленте, если корзина поправила количество по правилам продажи */
+  function showCartNotice(text) {
+    const n = h("div", "ais-notice", icon("info", "sm") + "<span></span>");
+    n.lastElementChild.textContent = text;
+    messagesEl.appendChild(n);
+    scrollDown();
+  }
+  const changeQty = (sku, qty) => cartRequest(sku, Math.max(0, qty), "set").catch((e) => alert(e.message));
+
+  async function addFromButton(btn, skuCode, qty) {
+    const label = btn.innerHTML;
+    btn.disabled = true;
+    try {
+      await cartRequest(skuCode, qty, "add");
+      btn.innerHTML = icon("check", "sm") + "Добавлено";
+      btn.classList.add("ais-done");
+      setTimeout(() => { btn.disabled = false; btn.innerHTML = label; btn.classList.remove("ais-done"); }, 1400);
+    } catch (e) {
+      btn.disabled = false;
+      alert(e.message);
+    }
+  }
+
+  // ───────── блоки от агента ─────────
+  function productsBlock(title, items) {
+    const block = h("div", "ais-block");
+    block.appendChild(h("div", "ais-block-title", esc(title)));
+    const carousel = h("div", "ais-carousel");
+    for (const p of items) {
+      const card = h("div", "ais-card");
+      card.innerHTML = `
+        <div class="ais-card-top"><div class="ais-card-img">${thumb(p.image, p.name)}</div>
+          <div class="ais-card-head"><a class="ais-card-name" href="${esc(safeUrl(p.url))}" target="_blank" rel="noopener" title="${esc(p.name)}">${esc(p.name)}</a>
+          <div class="ais-card-tags">${sku(p.sku)}<span class="ais-stock ${p.inStock ? "" : "no"}">${p.inStock ? "в наличии" : esc(p.availability)}</span></div></div></div>
+        ${p.specs && p.specs.length ? `<div class="ais-card-specs">${p.specs.map(esc).join(" · ")}</div>` : ""}
+        ${p.reason ? `<div class="ais-card-reason">${esc(p.reason)}</div>` : ""}
+        ${p.packInfo ? `<div class="ais-card-rule">${esc(fmtNums(p.packInfo))}</div>` : ""}
+        <div class="ais-price">${p.oldPrice ? `<span class="ais-old">${rub(p.oldPrice)}</span>` : ""}${rub(p.price)}<span class="ais-unit">${p.price === null ? "" : " / " + esc(p.unit)}</span></div>
+        <div class="ais-add-row"><input class="ais-qty-input" type="text" inputmode="numeric" value="${p.minQty || 1}" aria-label="Количество, ${esc(p.unit)}${p.step > 1 ? ", кратно " + p.step : ""}">
+          <button class="ais-btn" type="button">В корзину</button></div>
+        <button class="ais-link" type="button">Похожие товары ${icon("arrow", "sm")}</button>`;
+      const qtyInput = card.querySelector(".ais-qty-input");
+      card.querySelector(".ais-btn").onclick = (e) => addFromButton(e.currentTarget, p.sku, Math.max(1, parseInt(qtyInput.value, 10) || p.minQty || 1));
+      card.querySelector(".ais-link").onclick = () => send(`Покажите аналоги для ${p.sku}`);
+      carousel.appendChild(card);
+    }
+    block.appendChild(carousel);
+    return block;
+  }
+
+  function quantityBlock(d) {
+    const rows = d.plan.map((x) => `<div class="ais-ledger-row"><span>${esc(fmtNums(x.label))}</span><span>${nf.format(x.units)} ${esc(d.unit)}</span></div>`).join("");
+    const block = h("div", "ais-block", `
+      <div class="ais-ledger">
+        <div class="ais-ledger-head">${sku(d.sku)}<span>Расчёт количества</span></div>
+        <div class="ais-ledger-title">${esc(d.name)}</div>
+        <div class="ais-ledger-sub">Нужно ${nf.format(d.neededPieces)} шт${d.piecesPerUnit > 1 ? ` · ${nf.format(d.piecesPerUnit)} шт в 1 ${esc(d.unit)}` : ""}</div>
+        ${rows}
+        <div class="ais-ledger-row ais-ledger-total"><span>Итого ${nf.format(d.totalUnits)} ${esc(d.unit)}${d.piecesPerUnit > 1 ? ` (${nf.format(d.totalPieces)} шт)` : ""}</span><span>${rub(d.total)}</span></div>
+        ${d.note ? `<div class="ais-ledger-note">${esc(d.note)}</div>` : ""}
+        <button class="ais-btn ais-wide" type="button">Добавить ${nf.format(d.totalUnits)} ${esc(d.unit)} в корзину</button>
+      </div>`);
+    block.querySelector(".ais-btn").onclick = (e) => addFromButton(e.currentTarget, d.sku, d.totalUnits);
+    return block;
+  }
+
+  function orderBlock(o) {
+    const lines = o.lines.map((l) => `<div class="ais-ledger-row"><span>${esc(l.name)} × ${nf.format(l.qty)} ${esc(l.unit)}</span><span>${l.sum === null ? "по запросу" : rub(l.sum)}</span></div>`).join("");
+    const c = o.customer;
+    return h("div", "ais-block", `
+      <div class="ais-ledger">
+        <div class="ais-ledger-head">${icon("check", "sm")}<span>Заявка отправлена</span></div>
+        <div class="ais-ledger-title">Заявка ${esc(o.number)}</div>
+        <div class="ais-ledger-sub">${esc(c.company || c.name)} · ${esc(c.phone)}${c.address ? " · " + esc(c.address) : ""}</div>
+        ${lines}
+        <div class="ais-ledger-row"><span>${esc(o.delivery.label)}</span><span>${o.delivery.price === null ? "по тарифу ТК" : o.delivery.price ? rub(o.delivery.price) : "бесплатно"}</span></div>
+        <div class="ais-ledger-row ais-ledger-total"><span>Товары${o.hasPriceOnRequest ? " *" : ""}</span><span>${rub(o.itemsTotal)}</span></div>
+        <div class="ais-ledger-note">${esc(o.status)}</div>
+      </div>`);
+  }
+
+  // ───────── связь с менеджером ─────────
+  // +7 (910) 997-00-77 → tel:+79109970077 (8 в начале → 7)
+  const telHref = (p) => "tel:+" + p.replace(/\D/g, "").replace(/^8(?=\d{10}$)/, "7");
+
+  async function copyText(text, btn) {
+    try {
+      await navigator.clipboard.writeText(text);
+      btn.innerHTML = icon("check", "sm");
+    } catch (_) {
+      btn.innerHTML = icon("x", "sm");
+    }
+    setTimeout(() => (btn.innerHTML = icon("copy", "sm")), 1200);
+  }
+
+  /** Карточка: телефоны, почта, часы + форма «Перезвоните мне» */
+  function contactBlock(reason) {
+    const c = config.contacts || DEFAULT_CONTACTS;
+    const topics = config.callbackTopics || {};
+    const fid = "ais-cb-" + Math.random().toString(36).slice(2, 8);
+    const block = h("div", "ais-block", `
+      <div class="ais-ledger ais-contact">
+        <div class="ais-ledger-title">Связаться с менеджером</div>
+        <div class="ais-ledger-sub">${esc(c.hours)}</div>
+        ${c.phones
+          .map((p) => (typeof p === "string" ? { number: p } : p))
+          .map((p) => `<div class="ais-contact-row">
+            <div class="ais-contact-num"><a href="${telHref(p.number)}">${esc(p.number)}</a>${p.label ? `<small>${esc(p.label)}</small>` : ""}</div>
+            <div class="ais-contact-actions">
+              <a class="ais-call" href="${telHref(p.number)}" target="_blank" rel="noopener" aria-label="Позвонить ${esc(p.number)}">${icon("phone", "sm")} Позвонить</a>
+              <button class="ais-copy" type="button" data-copy="${esc(p.number)}" aria-label="Скопировать номер" title="Скопировать">${icon("copy", "sm")}</button>
+            </div></div>`)
+          .join("")}
+        <div class="ais-contact-row"><div class="ais-contact-num"><a href="mailto:${esc(c.email)}">${esc(c.email)}</a></div><div class="ais-contact-actions"><button class="ais-copy" type="button" data-copy="${esc(c.email)}" aria-label="Скопировать почту" title="Скопировать">${icon("copy", "sm")}</button></div></div>
+        <form class="ais-cb-form" novalidate>
+          <div class="ais-cb-title">Или оставьте телефон — перезвоним</div>
+          <label for="${fid}-name">Имя</label>
+          <input id="${fid}-name" name="name" autocomplete="name" required>
+          <label for="${fid}-phone">Телефон</label>
+          <input id="${fid}-phone" name="phone" type="tel" autocomplete="tel" inputmode="tel" placeholder="+7 900 000-00-00" required>
+          ${Object.keys(topics).length ? `<label for="${fid}-topic">Тема</label><select id="${fid}-topic" name="topic">${Object.entries(topics).map(([k, v]) => `<option value="${esc(k)}">${esc(v)}</option>`).join("")}</select>` : ""}
+          <label for="${fid}-comment">Комментарий</label>
+          <textarea id="${fid}-comment" name="comment" rows="2" placeholder="Что нужно обсудить">${esc(reason || "")}</textarea>
+          <label class="ais-consent"><input type="checkbox" name="consent"> Согласен на обработку персональных данных</label>
+          <div class="ais-cb-error" hidden></div>
+          <button class="ais-btn ais-wide" type="submit">Перезвоните мне</button>
+        </form>
+      </div>`);
+    block.querySelectorAll("[data-copy]").forEach((b) => (b.onclick = () => copyText(b.dataset.copy, b)));
+    // «Позвонить»: ссылка tel: открывает набор номера. Если площадка её заблокирует (например, изолированная
+    // страница), номер уже скопирован — подсказываем вставить его в «Телефон».
+    block.querySelectorAll(".ais-call").forEach((link) => {
+      link.addEventListener("click", () => {
+        const num = link.closest(".ais-contact-row").querySelector("[data-copy]").dataset.copy;
+        navigator.clipboard?.writeText(num).catch(() => {});
+        let hint = link.closest(".ais-contact-row").querySelector(".ais-call-hint");
+        if (!hint) {
+          hint = h("div", "ais-call-hint");
+          link.closest(".ais-contact-row").appendChild(hint);
+        }
+        hint.textContent = `Открываем набор ${num}… Если не открылся — номер скопирован, вставьте его в приложение «Телефон».`;
+      });
+    });
+    const f = block.querySelector("form");
+    const err = f.querySelector(".ais-cb-error");
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const data = Object.fromEntries(new FormData(f));
+      const fail = (m) => { err.textContent = m; err.hidden = false; };
+      if (!String(data.name || "").trim()) return fail("Укажите имя");
+      if (String(data.phone || "").replace(/\D/g, "").length < 10) return fail("Укажите телефон полностью, с кодом города или оператора");
+      if (!data.consent) return fail("Отметьте согласие на обработку данных — без него не сможем перезвонить");
+      err.hidden = true;
+      const btn = f.querySelector("button[type=submit]");
+      btn.disabled = true;
+      btn.textContent = "Отправляю…";
+      try {
+        const r = await fetch(API + "/api/callback", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ sessionId: SID, name: data.name, phone: data.phone, topic: data.topic || undefined, comment: data.comment || undefined, consent: true }),
+        });
+        const res = await r.json();
+        if (!r.ok) throw new Error(res.error || "Не удалось отправить");
+        f.replaceWith(callbackDone(res));
+      } catch (e2) {
+        btn.disabled = false;
+        btn.textContent = "Перезвоните мне";
+        fail(e2.message);
+      }
+    };
+    return block;
+  }
+
+  function callbackDone(req) {
+    return h("div", "ais-ledger", `
+      <div class="ais-ledger-head">${icon("check", "sm")}<span>Заявка на звонок принята</span></div>
+      <div class="ais-ledger-title">${esc(req.number)} · ${esc(req.topicLabel)}</div>
+      <div class="ais-ledger-sub">${esc(req.name)} · ${esc(req.phone)}</div>
+      ${req.summary ? `<div class="ais-card-reason">«${esc(req.summary)}»</div>` : ""}
+      <div class="ais-ledger-note">${esc(req.status)}</div>`);
+  }
+
+  function showContacts(reason) {
+    cartPanel.classList.remove("ais-show");
+    setChips([]);
+    const block = contactBlock(reason);
+    messagesEl.appendChild(block);
+    block.scrollIntoView({ block: "start", behavior: "smooth" });
+  }
+
+
+
+  // ───────── голосовой разговор (Gemini Live) ─────────
+  // Модуль голоса есть только в браузерной сборке (demo.js): window.AISalesVoice
+  const Talk = (() => {
+    const api = window.AISalesVoice;
+    const talkBtn = $(".ais-talk");
+    const bar = $(".ais-voicebar");
+    const stateEl = $(".ais-voice-state");
+    const bars = [...bar.querySelectorAll(".ais-meter i")];
+    const form = $(".ais-input");
+    let session = null, userBubble = null, botBubble = null, userText = "", botText = "";
+    if (window.claude && window.claude.use) return ClaudeVoice(talkBtn);
+    if (!api) return { stop() {} };
+    // Страница claude.ai не пускает соединения на чужие сайты — подсказываем, где голос работает
+    const hint = (m) => (window.claude && /соединиться|сеть/i.test(m) ? m + ". На странице claude.ai внешние подключения закрыты — голосовой разговор работает в версии на GitHub Pages." : m);
+    talkBtn.hidden = false;
+
+    const STATES = { connecting: "Подключаюсь…", listening: "Слушаю — говорите", speaking: "Ника говорит — можно перебить", thinking: "Смотрю в каталоге…", closed: "" };
+    function setState(st, detail) {
+      stateEl.textContent = detail ? `${STATES[st] || ""} (${detail})` : STATES[st] || "";
+      bar.dataset.state = st;
+    }
+    function level(v) {
+      bars.forEach((b, i) => { b.style.transform = `scaleY(${Math.max(0.2, Math.min(1, v * (1.4 - Math.abs(i - 2) * 0.25)))})`; });
+    }
+    function show(on) {
+      form.hidden = on;
+      bar.hidden = !on;
+      root.classList.toggle("ais-talking", on);
+    }
+    function uiBlock(e) {
+      const add = (el) => { messagesEl.appendChild(el); scrollDown(); };
+      switch (e.type) {
+        case "products": add(productsBlock(e.title, e.items)); break;
+        case "quantity": add(quantityBlock(e.data)); break;
+        case "order": add(orderBlock(e.order)); break;
+        case "contact": add(contactBlock(e.reason)); break;
+        case "callback": { const b = h("div", "ais-block"); b.appendChild(callbackDone(e.request)); add(b); break; }
+        case "cart": renderCart(e.cart); break;
+      }
+    }
+
+    async function begin() {
+      if (session || busy) return;
+      setChips([]);
+      show(true);
+      setState("connecting");
+      const s = api.create(SID, {
+        onState: (st, detail) => { if (st !== "closed") setState(st, detail); if (st !== "listening") level(0); },
+        onLevel: level,
+        onUserText(d) {
+          userText += d;
+          if (!userBubble) userBubble = addBubble("user", "");
+          userBubble.textContent = userText.trim();
+          scrollDown();
+        },
+        onBotText(d) {
+          botText += d;
+          if (!botBubble) botBubble = addBubble("bot", "");
+          botBubble.innerHTML = md(botText.trim());
+          scrollDown();
+        },
+        onTurnEnd() { userBubble = botBubble = null; userText = botText = ""; },
+        onUi: uiBlock,
+        onError(m) { session = null; show(false); showCartNotice(hint(m)); if (/ключ/i.test(m)) keyForm(); },
+      });
+      session = s;
+      try {
+        await s.start();
+      } catch (err) {
+        session = null;
+        show(false);
+        const m = err && err.message ? err.message : String(err);
+        showCartNotice(hint(m));
+        if (/ключ/i.test(m)) keyForm();
+      }
+    }
+    function stop() {
+      const s = session;
+      session = null;
+      userBubble = botBubble = null; userText = botText = "";
+      if (s) s.stop();
+      show(false);
+    }
+
+    /** Форма ключа Gemini: ключ остаётся только в этом браузере */
+    function keyForm() {
+      if (messagesEl.querySelector(".ais-keyform")) return;
+      const block = h("div", "ais-block", `
+        <form class="ais-ledger ais-keyform">
+          <div class="ais-ledger-title">Голосовой разговор</div>
+          <div class="ais-ledger-sub">Голос работает на бесплатной модели Google Gemini. Нужен ключ — он сохранится только в этом браузере.</div>
+          <ol class="ais-key-steps">
+            <li>Откройте <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> (из России — через VPN)</li>
+            <li>Нажмите «Create API key» и скопируйте ключ</li>
+          </ol>
+          <input class="ais-key-input" type="password" autocomplete="off" spellcheck="false" placeholder="Вставьте ключ Gemini" aria-label="Ключ Gemini API">
+          <div class="ais-cb-error" role="alert" hidden></div>
+          <button class="ais-btn ais-wide" type="submit">Сохранить и начать разговор</button>
+        </form>`);
+      const f = block.querySelector("form");
+      f.onsubmit = (ev) => {
+        ev.preventDefault();
+        const k = f.querySelector("input").value.trim();
+        const err = f.querySelector(".ais-cb-error");
+        if (k.length < 20) { err.textContent = "Похоже, ключ скопирован не целиком"; err.hidden = false; return; }
+        api.setKey(k);
+        block.remove();
+        begin(); // нажатие кнопки — браузер разрешит микрофон и звук
+      };
+      messagesEl.appendChild(block);
+      scrollDown();
+      f.querySelector("input").focus();
+    }
+
+    talkBtn.onclick = () => (api.hasKey() ? begin() : keyForm());
+    $(".ais-voice-end").onclick = stop;
+    return { stop, forgetKey() { stop(); api.clearKey(); } };
+  })();
+
+  // ───────── голос внутри claude.ai: диктовка платформы → Ника (Claude) → голос Claude ─────────
+  // Микрофон держит сама платформа (capability "dictation"), ответ читает её голос ("tts").
+  // В мобильных приложениях Claude, Safari и Firefox платформа их не даёт — тогда подсказываем, что делать.
+  function ClaudeVoice(btn) {
+    let d = null, t = null, ready = false, said = "", timer = 0, speaking = false, ph = "";
+    btn.hidden = false;
+    btn.setAttribute("aria-label", "Говорить голосом");
+    Promise.all([window.claude.use("dictation").catch(() => null), window.claude.use("tts").catch(() => null)]).then(([dd, tt]) => {
+      d = dd; t = tt; ready = true;
+      if (!d) return;
+      d.onPartial(({ text }) => { if (text) { input.value = (said + " " + text).trim(); autosize(); arm(); } });
+      d.onFinal(({ text }) => { said = (said + text).trim(); input.value = said; autosize(); arm(); });
+      d.onState(({ state, reason }) => {
+        root.classList.toggle("ais-dictating", state !== "idle");
+        if (state !== "idle" && !ph) ph = input.placeholder;
+        input.placeholder = state === "idle" ? ph || input.placeholder : "Слушаю — говорите…";
+        if (state === "idle") ph = "";
+        if (state !== "idle") return;
+        clearTimeout(timer);
+        const text = said; said = "";
+        if (text && (reason === "stopped" || reason === "viewer_stopped")) answer(text);
+        else if (reason && !/stopped|hidden/.test(reason)) showCartNotice(DICT_ERR[reason] || DICT_ERR.upstream_error);
+      });
+      if (t) t.onState(({ state }) => { speaking = state !== "idle"; root.classList.toggle("ais-speaking", speaking); });
+    });
+    const DICT_ERR = {
+      not_granted: "Микрофон для этой страницы выключен — включите его в меню страницы «Разрешения».",
+      dismissed: "Чтобы говорить голосом, разрешите странице доступ к диктовке.",
+      unavailable: "Диктовка недоступна для этого аккаунта или языка.",
+      rate_limited: "Микрофон сейчас занят — попробуйте через несколько секунд.",
+      upstream_error: "Не получилось распознать речь — попробуйте ещё раз.",
+    };
+    // замолчал на 1,6 с — отправляем сказанное
+    const arm = () => { clearTimeout(timer); timer = setTimeout(() => d && d.stop(), 1600); };
+    const plain = (m) => m.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/[*_`#>|]/g, "").replace(/\s+\n/g, "\n").trim().slice(0, 2000);
+    async function answer(text) {
+      input.value = ""; autosize();
+      const reply = await send(text);
+      if (t && reply.trim()) {
+        t.speak(plain(reply), { language: "ru" }).catch((e) => {
+          if (e && e.code === "not_granted") t = null;
+        });
+      }
+    }
+    function noVoice() {
+      showCartNotice(
+        "В приложении Claude на телефоне, в Safari и Firefox страница не получает микрофон — так устроена платформа. " +
+        "Говорить можно через диктовку клавиатуры: нажмите в поле ввода и значок микрофона на клавиатуре iPhone, затем отправьте. " +
+        "Полный голосовой разговор (Ника отвечает голосом) работает в claude.ai на компьютере — в Chrome или в приложении Claude."
+      );
+    }
+    btn.onclick = () => {
+      if (!ready) return showCartNotice("Голос ещё подключается — нажмите через пару секунд.");
+      if (!d) return noVoice();
+      if (d.active()) { d.stop(); return; } // нажали ещё раз — отправить сразу
+      if (busy) return;
+      if (speaking && t) t.stop(); // перебить Нику
+      said = input.value.trim();
+      d.start().catch((e) => { if (e && e.code === "no_gesture") showCartNotice("Нажмите кнопку ещё раз."); });
+    };
+    return { stop() { if (d && d.active()) { said = ""; d.stop(); } if (t) t.stop(); } };
+  }
+
+  // ───────── отправка и поток ответа ─────────
+  async function send(text) {
+    text = (text || "").trim();
+    if (!text || busy) return "";
+    let reply = "";
+    busy = true;
+    sendBtn.disabled = true;
+    setChips([]);
+    addBubble("user", esc(text).replace(/\n/g, "<br>"));
+    input.value = "";
+    autosize();
+
+    const status = h("div", "ais-status", `<span class="ais-typing"><i></i><i></i><i></i></span><span>Печатает…</span>`);
+    messagesEl.appendChild(status);
+    scrollDown();
+
+    let bubble = null, buffer = "";
+    const placeStatusLast = () => { messagesEl.appendChild(status); scrollDown(); };
+    const newBlock = (el) => { messagesEl.appendChild(el); bubble = null; buffer = ""; placeStatusLast(); };
+    const handle = (e) => {
+      switch (e.type) {
+        case "text":
+          reply += e.delta;
+          buffer += e.delta;
+          if (!bubble) { bubble = addBubble("bot", ""); placeStatusLast(); }
+          bubble.innerHTML = md(buffer);
+          scrollDown();
+          break;
+        case "status":
+          status.lastElementChild.textContent = e.label + "…";
+          break;
+        case "products": newBlock(productsBlock(e.title, e.items)); break;
+        case "quantity": newBlock(quantityBlock(e.data)); break;
+        case "order": newBlock(orderBlock(e.order)); break;
+        case "contact": newBlock(contactBlock(e.reason)); break;
+        case "callback": {
+          const b = h("div", "ais-block");
+          b.appendChild(callbackDone(e.request));
+          newBlock(b);
+          break;
+        }
+        case "cart": renderCart(e.cart); break; // о поправке количества агент скажет сам
+        case "error": addBubble("bot", esc(e.message)).parentElement.classList.add("ais-error"); break;
+      }
+    };
+
+    try {
+      const res = await fetch(API + "/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId: SID, message: text }),
+      });
+      if (!res.ok || !res.body) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || "Сервер недоступен");
+      }
+      const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+      let pending = "";
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        pending += value;
+        let idx;
+        while ((idx = pending.indexOf("\n\n")) >= 0) {
+          const chunk = pending.slice(0, idx);
+          pending = pending.slice(idx + 2);
+          const data = chunk.split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trim()).join("");
+          if (data) handle(JSON.parse(data));
+        }
+      }
+    } catch (err) {
+      handle({ type: "error", message: err.message || "Нет связи с сервером" });
+    } finally {
+      status.remove();
+      busy = false;
+      sendBtn.disabled = false;
+      if (!root.classList.contains("ais-dictating")) input.focus();
+    }
+    return reply;
+  }
+
+  // ───────── события UI ─────────
+  function autosize() {
+    // Пустое поле — одна строка (Chrome учитывает длинную подсказку в scrollHeight)
+    if (!input.value) { input.style.height = ""; return; }
+    input.style.height = "auto";
+    input.style.height = Math.min(input.scrollHeight, 110) + "px";
+  }
+  input.addEventListener("input", autosize);
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(input.value); }
+  });
+  form.addEventListener("submit", (e) => { e.preventDefault(); send(input.value); });
+
+  async function open() {
+    root.classList.add("ais-open");
+    if (window.matchMedia("(max-width: 520px), (max-height: 520px)").matches) document.documentElement.style.overflow = "hidden";
+    input.focus();
+    if (started) return;
+    started = true;
+    try {
+      let cartData;
+      [config, cartData] = await Promise.all([
+        fetch(API + "/api/config").then((r) => r.json()),
+        fetch(API + "/api/cart?sessionId=" + encodeURIComponent(SID)).then((r) => r.json()),
+      ]);
+      if (config.assistantName) $(".ais-name").textContent = config.assistantName;
+      if (config.demo) $(".ais-title > span").textContent = "Демо-режим без AI";
+      addBubble("bot", md(config.greeting));
+      setChips(config.quickReplies || []);
+      renderCart(cartData);
+    } catch (_) {
+      addBubble("bot", "Здравствуйте! Чем помочь?");
+    }
+  }
+  $(".ais-launcher").onclick = open;
+  $(".ais-close").onclick = () => { Talk.stop(); root.classList.remove("ais-open"); };
+  $(".ais-cart-btn").onclick = () => { renderCart(); cartPanel.classList.toggle("ais-show"); };
+  $(".ais-cart-close").onclick = () => cartPanel.classList.remove("ais-show");
+  $(".ais-manager-btn").onclick = () => showContacts();
+  $(".ais-footnote-manager").onclick = () => showContacts();
+
+  // Полноэкранный чат на телефоне: подгоняем высоту под видимую область, чтобы клавиатура не закрывала поле ввода
+  const fullscreen = window.matchMedia("(max-width: 520px), (max-height: 520px)");
+  const vv = window.visualViewport;
+  function fitViewport() {
+    if (vv && fullscreen.matches) {
+      root.style.setProperty("--ais-vh", Math.round(vv.height) + "px");
+      root.style.setProperty("--ais-vtop", Math.round(vv.offsetTop) + "px");
+    } else {
+      root.style.removeProperty("--ais-vh");
+      root.style.removeProperty("--ais-vtop");
+    }
+  }
+  vv?.addEventListener("resize", fitViewport);
+  vv?.addEventListener("scroll", fitViewport);
+  fullscreen.addEventListener?.("change", fitViewport);
+  fitViewport();
+  // На узких экранах — короткая подсказка в поле ввода
+  if (window.matchMedia("(max-width: 400px)").matches) input.placeholder = "Что упаковываете?";
+
+  // На телефоне чат открыт поверх страницы — блокируем прокрутку страницы под ним
+  const lockScroll = (on) => { if (fullscreen.matches) document.documentElement.style.overflow = on ? "hidden" : ""; };
+  root.querySelector(".ais-launcher").addEventListener("click", () => lockScroll(true));
+  root.querySelector(".ais-close").addEventListener("click", () => lockScroll(false));
+
+  renderCart();
+  // Публичный API для интеграции с сайтом: window.AISales.open() / .ask("текст") / .contactManager()
+  window.AISales = { open, ask: (t) => open().then(() => send(t)), contactManager: () => open().then(() => showContacts()) };
+})();
