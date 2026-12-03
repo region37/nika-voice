@@ -326,3 +326,15 @@ a.ais-card-name:hover { text-decoration: underline; }
   .ais-root *, .ais-root *::before, .ais-root *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
 .ais-notice a { color: var(--ais-accent, inherit); text-decoration: underline; word-break: break-all; }
+
+/* ───────── согласие на ПДн, личный кабинет, согласования ───────── */
+.ais-gate .ais-consent { display: flex; gap: 8px; align-items: flex-start; color: var(--ais-text); font-size: 12px; line-height: 16px; margin: 12px 0; }
+.ais-gate .ais-consent input { margin-top: 2px; accent-color: var(--ais-accent); flex: none; }
+.ais-gate .ais-consent a { color: var(--ais-accent); }
+.ais-gate .ais-ledger-sub { margin-bottom: 8px; }
+.ais-gate a.ais-btn { display: block; text-align: center; text-decoration: none; }
+.ais-gate .ais-cb-error { margin-bottom: 8px; }
+.ais-approval .ais-ledger-head .ais-ico { color: var(--ais-accent); }
+.ais-approval.ais-ok .ais-ledger-head .ais-ico { color: var(--ais-ok); }
+.ais-approval.ais-no .ais-ledger-head .ais-ico { color: var(--ais-muted); }
+.ais-contract { font-size: 11px; line-height: 16px; padding: 0 6px; border-radius: 4px; background: color-mix(in srgb, var(--ais-ok) 14%, transparent); color: var(--ais-ok); }

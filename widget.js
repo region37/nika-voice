@@ -183,7 +183,7 @@
     for (const l of cart.lines) {
       const row = h("div", "ais-cart-line", `
         <div class="ais-card-img">${thumb(l.image, l.name)}</div>
-        <div><div class="ais-card-name">${esc(l.name)}</div><div class="ais-cart-meta">${sku(l.sku)}<span>${rub(l.price)}${l.price === null ? "" : "/" + esc(l.unit)}</span></div>
+        <div><div class="ais-card-name">${esc(l.name)}</div><div class="ais-cart-meta">${sku(l.sku)}<span>${rub(l.price)}${l.price === null ? "" : "/" + esc(l.unit)}</span>${l.contract ? `<span class="ais-contract" title="Цена сайта ${rub(l.sitePrice)}">по договору</span>` : ""}</div>
           <div class="ais-qty"><button type="button" data-d="-1" aria-label="Меньше">${icon("minus", "sm")}</button><input type="text" inputmode="numeric" value="${l.qty}" aria-label="Количество"><button type="button" data-d="1" aria-label="Больше">${icon("plus", "sm")}</button><span class="ais-unit">${esc(l.unit)}${l.step > 1 ? ", кратно " + nf.format(l.step) : ""}</span></div></div>
         <div class="ais-cart-sum">${l.sum === null ? "—" : rub(l.sum)}</div>`);
       const step = l.step || 1;
@@ -341,7 +341,7 @@
           ${Object.keys(topics).length ? `<label for="${fid}-topic">Тема</label><select id="${fid}-topic" name="topic">${Object.entries(topics).map(([k, v]) => `<option value="${esc(k)}">${esc(v)}</option>`).join("")}</select>` : ""}
           <label for="${fid}-comment">Комментарий</label>
           <textarea id="${fid}-comment" name="comment" rows="2" placeholder="Что нужно обсудить">${esc(reason || "")}</textarea>
-          <label class="ais-consent"><input type="checkbox" name="consent"> Согласен на обработку персональных данных</label>
+          <label class="ais-consent"><input type="checkbox" name="consent"> <span>Даю согласие на обработку персональных данных на условиях <a href="${esc(CONSENT_URL)}" target="_blank" rel="noopener">документа о согласии</a></span></label>
           <div class="ais-cb-error" hidden></div>
           <button class="ais-btn ais-wide" type="submit">Перезвоните мне</button>
         </form>
@@ -399,6 +399,120 @@
       <div class="ais-ledger-sub">${esc(req.name)} · ${esc(req.phone)}</div>
       ${req.summary ? `<div class="ais-card-reason">«${esc(req.summary)}»</div>` : ""}
       <div class="ais-ledger-note">${esc(req.status)}</div>`);
+  }
+
+  // ───────── персональные данные, личный кабинет, согласования ─────────
+  const CONSENT_URL = API ? API + "/consent.html" : "consent.html";
+
+  /** Отдельное согласие на обработку ПДн (152-ФЗ): галочка + ссылка на документ; без него контакты менеджеру не уходят */
+  function consentBlock(reason) {
+    const block = h("div", "ais-block", `
+      <div class="ais-ledger ais-gate">
+        <div class="ais-ledger-title">Согласие на обработку персональных данных</div>
+        <div class="ais-ledger-sub">${esc(reason || "Чтобы передать ваши контакты менеджеру")}, нужно ваше согласие. Это отдельный документ — его можно прочитать до отметки.</div>
+        <label class="ais-consent"><input type="checkbox"> <span>Даю согласие на обработку моих персональных данных на условиях <a href="${esc(CONSENT_URL)}" target="_blank" rel="noopener">документа о согласии</a></span></label>
+        <div class="ais-cb-error" hidden></div>
+        <button class="ais-btn ais-wide" type="button">Подтвердить</button>
+      </div>`);
+    const box = block.querySelector("input");
+    const btn = block.querySelector("button");
+    const err = block.querySelector(".ais-cb-error");
+    btn.onclick = async () => {
+      if (!box.checked) { err.textContent = "Отметьте галочку согласия"; err.hidden = false; return; }
+      btn.disabled = true;
+      try {
+        const r = await fetch(API + "/api/consent", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sessionId: SID, version: config.consentVersion, consent: true }) });
+        const res = await r.json();
+        if (!r.ok) throw new Error(res.error || "Не удалось сохранить согласие");
+        block.firstElementChild.innerHTML = `<div class="ais-ledger-head">${icon("check", "sm")}<span>Согласие получено</span></div><div class="ais-ledger-sub">Можно отозвать в любой момент: ${esc((config.contacts || DEFAULT_CONTACTS).email)}</div>`;
+        whenIdle(() => send("Согласие отметил(а), продолжайте"));
+      } catch (e) {
+        btn.disabled = false;
+        err.textContent = e.message;
+        err.hidden = false;
+      }
+    };
+    return block;
+  }
+
+  /** Повтор заказа и договорные цены — только для клиента, вошедшего в личный кабинет */
+  function loginBlock(reason) {
+    const demo = config.demoLogin;
+    const block = h("div", "ais-block", `
+      <div class="ais-ledger ais-gate">
+        <div class="ais-ledger-title">Личный кабинет</div>
+        <div class="ais-ledger-sub">${esc(reason || "Войдите, чтобы я видела вашу историю заказов и договорные цены.")}</div>
+        <div class="ais-cb-error" hidden></div>
+        ${demo ? `<button class="ais-btn ais-wide" type="button">Войти как демо-клиент</button><div class="ais-ledger-note">Демо: кафе «Тёплый угол» с двумя прошлыми заказами и договорными ценами.</div>` : `<a class="ais-btn ais-wide" href="/users/login/" target="_top">Войти в личный кабинет</a>`}
+      </div>`);
+    const btn = block.querySelector("button");
+    if (btn) btn.onclick = () => login({ demo: "demo-kafe" }, block);
+    return block;
+  }
+
+  async function login(payload, block) {
+    try {
+      const r = await fetch(API + "/api/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sessionId: SID, ...payload }) });
+      const res = await r.json();
+      if (!r.ok) throw new Error(res.error || "Не удалось войти");
+      renderCart(res.cart);
+      if (block) {
+        block.firstElementChild.innerHTML = `<div class="ais-ledger-head">${icon("check", "sm")}<span>Вы вошли</span></div><div class="ais-ledger-title">${esc(res.customer.company)}</div>`;
+        whenIdle(() => send("Я вошёл в личный кабинет"));
+      }
+      return res;
+    } catch (e) {
+      if (block) {
+        const err = block.querySelector(".ais-cb-error");
+        err.textContent = e.message;
+        err.hidden = false;
+      }
+    }
+  }
+
+  const LEVEL_NOTE = { "У0": "решение примет менеджер", "У1": "менеджер проверит и отправит ответ", "У2": "менеджер проверит заказ" };
+  const watched = new Set();
+  let pollTimer = null;
+
+  function approvalBlock(a) {
+    watched.add(a.id);
+    pollApprovals();
+    return h("div", "ais-block", `
+      <div class="ais-ledger ais-approval" data-approval="${esc(a.id)}">
+        <div class="ais-ledger-head">${icon("info", "sm")}<span>На согласовании · ${esc(a.id)}</span></div>
+        <div class="ais-ledger-title">${esc(a.title)}</div>
+        <div class="ais-ledger-note">${esc(LEVEL_NOTE[a.level] || "ждёт решения менеджера")}. Ответ появится здесь.</div>
+      </div>`);
+  }
+
+  /** Решения менеджера по заявкам этой сессии: проверяем раз в 15 с, пока есть ожидающие */
+  function pollApprovals() {
+    if (pollTimer || !watched.size) return;
+    pollTimer = setInterval(async () => {
+      try {
+        const list = await fetch(API + "/api/my-approvals?sessionId=" + encodeURIComponent(SID)).then((r) => r.json());
+        for (const a of list) {
+          if (!watched.has(a.id) || a.status === "pending") continue;
+          watched.delete(a.id);
+          const ok = a.status === "approved";
+          const b = h("div", "ais-block", `
+            <div class="ais-ledger ais-approval ${ok ? "ais-ok" : "ais-no"}">
+              <div class="ais-ledger-head">${icon(ok ? "check" : "x", "sm")}<span>Менеджер ${ok ? "одобрил" : "отклонил"} · ${esc(a.id)}</span></div>
+              <div class="ais-ledger-title">${esc(a.title)}</div>
+              ${a.comment ? `<div class="ais-card-reason">«${esc(a.comment)}»</div>` : ""}
+            </div>`);
+          messagesEl.appendChild(b);
+          scrollDown();
+        }
+      } catch (_) {}
+      if (!watched.size) { clearInterval(pollTimer); pollTimer = null; }
+    }, 15000);
+  }
+
+  /** Выполнить, когда агент закончит текущий ответ */
+  function whenIdle(fn) {
+    if (!busy) return fn();
+    const t = setInterval(() => { if (!busy) { clearInterval(t); fn(); } }, 300);
   }
 
   function showContacts(reason) {
@@ -633,6 +747,9 @@
           newBlock(b);
           break;
         }
+        case "consent": newBlock(consentBlock(e.reason)); break;
+        case "login": newBlock(loginBlock(e.reason)); break;
+        case "approval": newBlock(approvalBlock(e.approval)); break;
         case "cart": renderCart(e.cart); break; // о поправке количества агент скажет сам
         case "error": addBubble("bot", esc(e.message)).parentElement.classList.add("ais-error"); break;
       }
@@ -703,6 +820,9 @@
       addBubble("bot", md(config.greeting));
       setChips(config.quickReplies || []);
       renderCart(cartData);
+      // Сайт передаёт подписанный токен вошедшего клиента: <script … data-customer-token="…">
+      const token = script && script.dataset.customerToken;
+      if (token) login({ token });
     } catch (_) {
       addBubble("bot", "Здравствуйте! Чем помочь?");
     }
